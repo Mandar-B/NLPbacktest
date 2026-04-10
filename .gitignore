@@ -1,0 +1,15 @@
+.DS_Store
+.cache/
+__pycache__/
+*.py[cod]
+
+.venv/
+venv/
+env/
+
+frontend/node_modules/
+frontend/dist/
+
+reports/
+data/backtest_history.json
+data/backtest_runs/

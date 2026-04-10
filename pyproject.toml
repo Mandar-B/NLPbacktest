@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nlpbacktest"
+version = "0.1.0"
+description = "Natural-language trading strategy backtester"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "pandas>=2.2",
+    "yfinance>=0.2.66",
+]
+
+[project.scripts]
+nlpbacktest = "nlpbacktest.cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
