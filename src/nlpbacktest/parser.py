@@ -3,7 +3,21 @@ from __future__ import annotations
 import re
 
 from nlpbacktest.models import Condition, IndicatorSpec, StrategySpec
+from nlpbacktest.symbols import normalize_symbol_names_in_text
 from nlpbacktest.universes import UNIVERSE_ALIAS_PATTERN, resolve_universe_alias
+
+NUMBER_WORDS = {
+    "one": "1",
+    "two": "2",
+    "three": "3",
+    "four": "4",
+    "five": "5",
+    "six": "6",
+    "seven": "7",
+    "eight": "8",
+    "nine": "9",
+    "ten": "10",
+}
 
 PAIR_LONG_PATTERN = re.compile(
     r"long\s+(?P<base>[A-Z]+)\s+and\s+short\s+(?P<quote>[A-Z]+)\s+when\s+(?:the\s+)?(?:(?P<period>\d+)\s+day\s+)?ratio\s+z-?score\s+of\s+(?P<left>[A-Z]+)\s+and\s+(?P<right>[A-Z]+)\s+is\s+below\s+(?P<entry>-?\d+(?:\.\d+)?)"
@@ -115,6 +129,41 @@ BASKET_GREEN_DAY_PATTERN = re.compile(
     r"(?:\.|$)(?:\s*(?P<exit>(?:sell|exit)\s+when\s+(?:it|they|any\s+asset)\s+has?\s+(?P<exit_days>\d+)\s+red\s+days?\s+in\s+a\s+row))?",
     re.IGNORECASE,
 )
+SINGLE_ASSET_GREEN_OPEN_PATTERN = re.compile(
+    r"buy\s+(?P<symbol>[A-Z]+)\s+(?:when|after)\s+(?:it\s+)?opens?\s+in\s+the\s+(?P<color>green|red)\s+(?P<days>\d+)\s+days?\s+in\s+a\s+row"
+    r"(?:\.|$)(?:\s*(?P<exit>(?:sell|exit)\s+when\s+(?:it\s+)?opens?\s+in\s+the\s+(?P<exit_color>green|red)\s+(?P<exit_days>\d+)\s+days?\s+in\s+a\s+row))?",
+    re.IGNORECASE,
+)
+SINGLE_ASSET_GREEN_DAY_PATTERN = re.compile(
+    r"buy\s+(?P<symbol>[A-Z]+)\s+(?:when|after)\s+(?:it\s+)?(?:"
+    r"is\s+in\s+the\s+(?P<color_a>green|red)\s+(?P<days_a>\d+)\s+days?\s+in\s+a\s+row|"
+    r"has\s+(?P<days_b>\d+)\s+(?P<color_b>green|red)\s+days?\s+in\s+a\s+row"
+    r")"
+    r"(?:\.|$)(?:\s*(?P<exit>(?:sell|exit)\s+when\s+(?:it\s+)?(?:"
+    r"is\s+in\s+the\s+(?P<exit_color_a>green|red)\s+(?P<exit_days_a>\d+)\s+days?\s+in\s+a\s+row|"
+    r"has\s+(?P<exit_days_b>\d+)\s+(?P<exit_color_b>green|red)\s+days?\s+in\s+a\s+row"
+    r")))?",
+    re.IGNORECASE,
+)
+BUY_AND_HOLD_LONG_PATTERN = re.compile(
+    r"(?:(?:buy|go\s+long|long)\s+)(?P<symbols>[A-Z][A-Z\-\.]+(?:\s*,\s*[A-Z][A-Z\-\.]+)*(?:\s+and\s+[A-Z][A-Z\-\.]+)?)(?:\s+(?:(?:on\s+)?day\s+(?:one|1)|at\s+the\s+start|from\s+the\s+start|from\s+day\s+(?:one|1)))?\s+and\s+hold(?:\s+until\s+the\s+end)?",
+    re.IGNORECASE,
+)
+BUY_AND_HOLD_SHORT_PATTERN = re.compile(
+    r"(?:(?:short|go\s+short)\s+)(?P<symbols>[A-Z][A-Z\-\.]+(?:\s*,\s*[A-Z][A-Z\-\.]+)*(?:\s+and\s+[A-Z][A-Z\-\.]+)?)(?:\s+(?:(?:on\s+)?day\s+(?:one|1)|at\s+the\s+start|from\s+the\s+start|from\s+day\s+(?:one|1)))?\s+and\s+hold(?:\s+until\s+the\s+end)?",
+    re.IGNORECASE,
+)
+POLITICIAN_COPY_PATTERN = re.compile(
+    r"(?:(?:copy|track|follow|replicate)\s+)(?P<name>[A-Z][A-Z\s\.'-]+?)(?:'s)?\s+(?P<action>buys?|purchases?|moves?|trades?)"
+    r"(?:\s+(?P<delay>\d+)\s+trading\s+days?\s+after\s+disclosure)?"
+    r"(?:\s+and\s+hold\s+for\s+(?P<hold>\d+)\s+days?)?",
+    re.IGNORECASE,
+)
+NEWS_KEYWORD_PATTERN = re.compile(
+    r"buy\s+(?P<symbol>[A-Z]+)\s+when\s+(?:(?P<sentiment>positive|negative)\s+)?news\s+mentions?\s+of\s+(?P<keyword>[A-Z0-9][A-Z0-9\s\-']*?)\s+are\s+above\s+(?P<threshold>\d+(?:\.\d+)?)x\s+(?:their|the)\s+(?P<lookback>\d+)\s+day\s+average"
+    r"(?:\.|$)\s*(?:(?:sell\s+after|hold\s+for)\s+(?P<hold>\d+)\s+days?)?",
+    re.IGNORECASE,
+)
 LONG_SECTION_PATTERN = re.compile(
     r"(?P<entry>(?:buy|enter long).+?)(?:\.|$)\s*(?P<exit>(?:sell|exit).+?)(?:\.|$)",
     re.IGNORECASE,
@@ -126,7 +175,9 @@ SHORT_SECTION_PATTERN = re.compile(
 
 
 def parse_strategy(text: str) -> StrategySpec:
-    cleaned = " ".join(text.strip().split())
+    cleaned = normalize_symbol_names_in_text(" ".join(text.strip().split()))
+    for word, numeral in NUMBER_WORDS.items():
+        cleaned = re.sub(rf"\b{word}\b", numeral, cleaned, flags=re.IGNORECASE)
     if not cleaned:
         raise ValueError("Strategy text is empty")
 
@@ -143,6 +194,28 @@ def parse_strategy(text: str) -> StrategySpec:
     basket_strategy = _parse_basket_strategy(core_text, cleaned)
     if basket_strategy is not None:
         return basket_strategy
+
+    politician_copy_strategy = _parse_politician_copy_strategy(core_text, cleaned, max_holding_days=max_holding_days)
+    if politician_copy_strategy is not None:
+        return politician_copy_strategy
+
+    news_keyword_strategy = _parse_news_keyword_strategy(core_text, cleaned, max_holding_days=max_holding_days)
+    if news_keyword_strategy is not None:
+        return news_keyword_strategy
+
+    buy_and_hold_strategy = _parse_buy_and_hold_strategy(core_text, cleaned)
+    if buy_and_hold_strategy is not None:
+        return buy_and_hold_strategy
+
+    single_asset_pattern_strategy = _parse_single_asset_pattern_strategy(
+        core_text,
+        cleaned,
+        stop_loss_pct=stop_loss_pct,
+        take_profit_pct=take_profit_pct,
+        max_holding_days=max_holding_days,
+    )
+    if single_asset_pattern_strategy is not None:
+        return single_asset_pattern_strategy
 
     dca_strategy = _parse_dca_strategy(core_text, cleaned)
     if dca_strategy is not None:
@@ -568,6 +641,139 @@ def _parse_basket_strategy(core_text: str, raw_text: str) -> StrategySpec | None
             basket_exit_streak_length=int(green_day_match.group("exit_days")) if green_day_match.group("exit_days") else None,
         )
     return None
+
+
+def _parse_single_asset_pattern_strategy(
+    core_text: str,
+    raw_text: str,
+    *,
+    stop_loss_pct: float | None,
+    take_profit_pct: float | None,
+    max_holding_days: int | None,
+) -> StrategySpec | None:
+    open_match = SINGLE_ASSET_GREEN_OPEN_PATTERN.search(core_text)
+    if open_match is not None:
+        signal_kind = "open_green_streak" if open_match.group("color").lower() == "green" else "open_red_streak"
+        exit_signal_kind = None
+        if open_match.group("exit_days"):
+            exit_signal_kind = "open_green_streak" if open_match.group("exit_color").lower() == "green" else "open_red_streak"
+        return StrategySpec(
+            raw_text=raw_text,
+            strategy_type="single_asset_pattern",
+            side="long",
+            pattern_symbol=open_match.group("symbol").upper(),
+            pattern_signal_kind=signal_kind,
+            pattern_streak_length=int(open_match.group("days")),
+            pattern_exit_signal_kind=exit_signal_kind,
+            pattern_exit_streak_length=int(open_match.group("exit_days")) if open_match.group("exit_days") else None,
+            stop_loss_pct=stop_loss_pct,
+            take_profit_pct=take_profit_pct,
+            max_holding_days=max_holding_days,
+        )
+
+    green_day_match = SINGLE_ASSET_GREEN_DAY_PATTERN.search(core_text)
+    if green_day_match is not None:
+        color = green_day_match.group("color_a") or green_day_match.group("color_b")
+        days = green_day_match.group("days_a") or green_day_match.group("days_b")
+        signal_kind = "green_day_streak" if str(color).lower() == "green" else "red_day_streak"
+        exit_signal_kind = None
+        exit_color = green_day_match.group("exit_color_a") or green_day_match.group("exit_color_b")
+        exit_days = green_day_match.group("exit_days_a") or green_day_match.group("exit_days_b")
+        if exit_days:
+            exit_signal_kind = "green_day_streak" if str(exit_color).lower() == "green" else "red_day_streak"
+        return StrategySpec(
+            raw_text=raw_text,
+            strategy_type="single_asset_pattern",
+            side="long",
+            pattern_symbol=green_day_match.group("symbol").upper(),
+            pattern_signal_kind=signal_kind,
+            pattern_streak_length=int(str(days)),
+            pattern_exit_signal_kind=exit_signal_kind,
+            pattern_exit_streak_length=int(str(exit_days)) if exit_days else None,
+            stop_loss_pct=stop_loss_pct,
+            take_profit_pct=take_profit_pct,
+            max_holding_days=max_holding_days,
+        )
+    return None
+
+
+def _parse_buy_and_hold_strategy(core_text: str, raw_text: str) -> StrategySpec | None:
+    long_match = BUY_AND_HOLD_LONG_PATTERN.fullmatch(core_text.strip(" ."))
+    if long_match is not None:
+        symbols = _parse_symbol_list(long_match.group("symbols"))
+        return StrategySpec(
+            raw_text=raw_text,
+            strategy_type="buy_and_hold",
+            side="long",
+            hold_symbol=symbols[0] if len(symbols) == 1 else None,
+            hold_universe=symbols,
+        )
+
+    short_match = BUY_AND_HOLD_SHORT_PATTERN.fullmatch(core_text.strip(" ."))
+    if short_match is not None:
+        symbols = _parse_symbol_list(short_match.group("symbols"))
+        return StrategySpec(
+            raw_text=raw_text,
+            strategy_type="buy_and_hold",
+            side="short",
+            hold_symbol=symbols[0] if len(symbols) == 1 else None,
+            hold_universe=symbols,
+        )
+    return None
+
+
+def _parse_politician_copy_strategy(
+    core_text: str,
+    raw_text: str,
+    *,
+    max_holding_days: int | None,
+) -> StrategySpec | None:
+    match = POLITICIAN_COPY_PATTERN.fullmatch(core_text.strip(" ."))
+    if match is None:
+        return None
+    action_text = match.group("action").lower()
+    action = "buy" if action_text.startswith(("buy", "purchase", "move", "trade")) else action_text
+    name = " ".join(part.capitalize() for part in match.group("name").replace("'s", "").split())
+    return StrategySpec(
+        raw_text=raw_text,
+        strategy_type="politician_copy",
+        side="long",
+        politician_name=name,
+        politician_trade_action=action,
+        disclosure_delay_days=int(match.group("delay") or 1),
+        max_holding_days=int(match.group("hold") or max_holding_days or 30),
+    )
+
+
+def _parse_news_keyword_strategy(
+    core_text: str,
+    raw_text: str,
+    *,
+    max_holding_days: int | None,
+) -> StrategySpec | None:
+    match = NEWS_KEYWORD_PATTERN.fullmatch(core_text.strip(" ."))
+    if match is None:
+        return None
+    return StrategySpec(
+        raw_text=raw_text,
+        strategy_type="news_keyword",
+        side="long",
+        news_symbol=match.group("symbol").upper(),
+        news_keyword=" ".join(match.group("keyword").split()).strip(" '\""),
+        news_lookback_days=int(match.group("lookback")),
+        news_spike_threshold=float(match.group("threshold")),
+        news_sentiment=(match.group("sentiment") or "any").lower(),
+        news_entry_delay_days=1,
+        max_holding_days=int(match.group("hold") or max_holding_days or 10),
+    )
+
+
+def _parse_symbol_list(text: str) -> list[str]:
+    normalized = re.sub(r"\s+and\s+", ",", text.strip(), flags=re.IGNORECASE)
+    items = [item.strip().upper() for item in normalized.split(",") if item.strip()]
+    if not items:
+        raise ValueError("No symbols found in symbol list")
+    return items
 
 
 def _normalize_dca_frequency(value: str) -> str:

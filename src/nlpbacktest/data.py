@@ -11,6 +11,8 @@ from urllib.request import Request, urlopen
 import pandas as pd
 import yfinance as yf
 
+from nlpbacktest.symbols import normalize_symbol_alias
+
 DEFAULT_CACHE_DIR = Path(".cache") / "price_data"
 YAHOO_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?interval=1d&includePrePost=false&events=div%2Csplits"
 
@@ -27,8 +29,9 @@ def resolve_price_data(
         return load_price_data(data_path), f"csv:{Path(data_path)}"
     if not symbol:
         raise ValueError("Provide either --data or --symbol")
-    rows = fetch_price_data(symbol, start=start, end=end, use_cache=use_cache)
-    return rows, f"symbol:{symbol.upper()}"
+    resolved_symbol = normalize_symbol_alias(symbol)
+    rows = fetch_price_data(resolved_symbol, start=start, end=end, use_cache=use_cache)
+    return rows, f"symbol:{resolved_symbol}"
 
 
 def load_price_data(path: str | Path) -> list[dict[str, float | str]]:
@@ -48,7 +51,8 @@ def fetch_price_data(
     use_cache: bool = True,
     cache_dir: Path = DEFAULT_CACHE_DIR,
 ) -> list[dict[str, float | str]]:
-    normalized_symbol = _normalize_symbol(symbol)
+    resolved_symbol = normalize_symbol_alias(symbol)
+    normalized_symbol = _normalize_symbol(resolved_symbol)
     start_date = _parse_optional_date(start)
     end_date = _parse_optional_date(end)
     if start_date and end_date and start_date > end_date:
@@ -71,16 +75,16 @@ def fetch_price_data(
 
     if cached_payload is None:
         try:
-            raw_payload = _download_yfinance_history(_normalize_yahoo_symbol(symbol))
+            raw_payload = _download_yfinance_history(_normalize_yahoo_symbol(resolved_symbol))
         except Exception:
             try:
-                raw_payload = _download_yahoo_chart(_normalize_yahoo_symbol(symbol))
+                raw_payload = _download_yahoo_chart(_normalize_yahoo_symbol(resolved_symbol))
             except (HTTPError, URLError, TimeoutError) as exc:
                 if use_cache and cache_path.exists():
                     cached_payload = cache_path.read_text(encoding="utf-8")
                 else:
                     raise RuntimeError(
-                        f"Could not fetch market data for {symbol.upper()}. "
+                        f"Could not fetch market data for {resolved_symbol.upper()}. "
                         "Check your network connection or use --data with a local CSV."
                     ) from exc
             else:
@@ -97,7 +101,7 @@ def fetch_price_data(
     rows = _read_price_rows(cached_payload)
     filtered = _filter_by_date(rows, start=start_date, end=end_date)
     if not filtered:
-        raise ValueError(f"No price data found for {symbol.upper()} in the requested date range")
+        raise ValueError(f"No price data found for {resolved_symbol.upper()} in the requested date range")
     return filtered
 
 

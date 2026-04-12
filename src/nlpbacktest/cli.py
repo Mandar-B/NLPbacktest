@@ -5,11 +5,15 @@ import sys
 
 from nlpbacktest.basket import run_basket_backtest
 from nlpbacktest.data import resolve_price_data
+from nlpbacktest.dsl import parse_strategy_dsl
 from nlpbacktest.engine import run_backtest, run_dca_backtest
 from nlpbacktest.llm import translate_strategy
+from nlpbacktest.news import fetch_keyword_news_series, preferred_news_provider, run_news_backtest
 from nlpbacktest.pairs import align_pair_rows, run_pairs_backtest
 from nlpbacktest.parser import parse_strategy
+from nlpbacktest.politician import load_politician_events, resolve_politician_data_path, run_politician_backtest
 from nlpbacktest.portfolio import build_target_weights, portfolio_dataset_rows, run_portfolio_backtest
+from nlpbacktest.pystrategy import parse_strategy_python
 from nlpbacktest.ranking import ranking_dataset_rows, run_ranking_backtest
 from nlpbacktest.relative_strength import run_relative_strength_backtest
 from nlpbacktest.report import write_html_report
@@ -41,6 +45,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--llm-model",
         help="Optional model override for strategy translation",
+    )
+    parser.add_argument(
+        "--llm-compiler",
+        choices=["dsl", "python"],
+        default="python",
+        help="Experimental intermediate compiler target for the LLM",
     )
     parser.add_argument("--cash", type=float, default=10_000.0, help="Initial cash balance")
     parser.add_argument("--benchmark-symbol", help="Benchmark symbol for relative performance and CAPM alpha")
@@ -93,6 +103,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         help="Optional max gross position size per name for ranking rotation runs",
     )
+    parser.add_argument("--politician-data", help="Optional CSV path for politician disclosure data")
     return parser
 
 
@@ -108,17 +119,34 @@ def main() -> None:
                 provider=args.llm_provider,
                 model=args.llm_model,
                 symbols=_parse_symbols(args.symbol),
+                compiler=args.llm_compiler,
             )
             parse_target = llm_translation.canonical_strategy
-        strategy = parse_strategy(parse_target)
+        strategy = (
+            parse_strategy_python(llm_translation.python_strategy or "")
+            if llm_translation and args.llm_compiler == "python"
+            else parse_strategy_dsl(llm_translation.dsl_strategy)
+            if llm_translation
+            else parse_strategy(parse_target)
+        )
+        embedded_symbol = (
+            strategy.pattern_symbol
+            if strategy.strategy_type == "single_asset_pattern"
+            else strategy.hold_symbol if strategy.strategy_type == "buy_and_hold"
+            else None
+        )
+        if strategy.strategy_type == "buy_and_hold" and strategy.hold_universe:
+            symbol = ",".join(strategy.hold_universe)
         if strategy.strategy_type == "ranking":
             if args.ranking_cash_buffer_pct is not None:
                 strategy.ranking_cash_buffer_pct = args.ranking_cash_buffer_pct
             if args.ranking_max_position_pct is not None:
                 strategy.ranking_max_position_pct = args.ranking_max_position_pct
+        if strategy.strategy_type == "politician_copy":
+            strategy.politician_data_path = args.politician_data
         effective_start = args.start or (strategy.dca_start_date if strategy.strategy_type == "dca" else None)
         symbol = args.symbol
-        if strategy.strategy_type not in {"pairs", "relative_strength", "leader_laggard", "ranking", "dca", "basket_pattern"} and not args.data and not symbol:
+        if strategy.strategy_type not in {"pairs", "relative_strength", "leader_laggard", "ranking", "dca", "basket_pattern", "single_asset_pattern", "buy_and_hold", "politician_copy", "news_keyword"} and not args.data and not symbol:
             symbol = input("Enter a symbol (for example AAPL): ").strip()
         benchmark_rows = None
         benchmark_symbol = args.benchmark_symbol
@@ -261,10 +289,87 @@ def main() -> None:
                 slippage_bps=args.slippage_bps,
             )
             symbols = [dca_symbol] if dca_symbol else []
+        elif strategy.strategy_type == "politician_copy":
+            resolved_politician_data_path = resolve_politician_data_path(strategy)
+            strategy.politician_data_path = str(resolved_politician_data_path)
+            events = load_politician_events(resolved_politician_data_path)
+            actor = (strategy.politician_name or "").strip().lower()
+            event_symbols = sorted(
+                {
+                    event.symbol
+                    for event in events
+                    if event.politician.strip().lower() == actor and event.action.lower().startswith(("buy", "purchase", "sell", "sale"))
+                }
+            )
+            if not event_symbols:
+                raise ValueError(f"No symbols found for {strategy.politician_name} in the politician trade data")
+            symbol_rows: dict[str, list[dict[str, float | str]]] = {}
+            skipped_symbols: list[str] = []
+            for item_symbol in event_symbols:
+                try:
+                    symbol_rows[item_symbol] = resolve_price_data(
+                        None,
+                        symbol=item_symbol,
+                        start=effective_start,
+                        end=args.end,
+                        use_cache=not args.no_cache,
+                    )[0]
+                except Exception:  # noqa: BLE001
+                    skipped_symbols.append(item_symbol)
+            if not symbol_rows:
+                raise ValueError(
+                    f"No tradable market-data symbols were usable for {strategy.politician_name}. "
+                    f"Skipped: {', '.join(skipped_symbols[:10]) or 'none'}"
+                )
+            result = run_politician_backtest(
+                symbol_rows,
+                events,
+                strategy,
+                initial_cash=args.cash,
+                benchmark_rows=benchmark_rows,
+                benchmark_symbol=benchmark_symbol if benchmark_rows else None,
+                risk_free_rate_pct=args.risk_free_rate,
+                commission_pct=args.commission_pct,
+                slippage_bps=args.slippage_bps,
+            )
+            rows = [{"date": row_date} for row_date, _ in result.equity_curve]
+            data_source = f"politician:{strategy.politician_name}"
+            symbols = sorted(symbol_rows)
+        elif strategy.strategy_type == "news_keyword":
+            rows, _ = resolve_price_data(
+                None,
+                symbol=strategy.news_symbol,
+                start=effective_start,
+                end=args.end,
+                use_cache=not args.no_cache,
+            )
+            mention_series = fetch_keyword_news_series(
+                strategy.news_keyword or "",
+                start=str(rows[0]["date"]),
+                end=str(rows[-1]["date"]),
+                sentiment=strategy.news_sentiment or "any",
+            )
+            result = run_news_backtest(
+                rows,
+                mention_series,
+                strategy,
+                initial_cash=args.cash,
+                benchmark_rows=benchmark_rows,
+                benchmark_symbol=benchmark_symbol if benchmark_rows else None,
+                risk_free_rate_pct=args.risk_free_rate,
+                commission_pct=args.commission_pct,
+                slippage_bps=args.slippage_bps,
+                position_sizing_mode=args.position_sizing_mode,
+                position_sizing_value=args.position_sizing_value,
+                source_label=f"{preferred_news_provider(sentiment=strategy.news_sentiment or 'any')}_news_keyword",
+            )
+            data_source = f"news:{strategy.news_keyword}"
+            symbols = [strategy.news_symbol] if strategy.news_symbol else []
         elif args.data or len(symbols) <= 1:
+            resolved_symbol = symbols[0] if symbols else embedded_symbol or symbol
             rows, data_source = resolve_price_data(
                 args.data,
-                symbol=symbols[0] if symbols else symbol,
+                symbol=resolved_symbol,
                 start=effective_start,
                 end=args.end,
                 use_cache=not args.no_cache,
@@ -273,7 +378,7 @@ def main() -> None:
                 rows,
                 strategy,
                 initial_cash=args.cash,
-                asset_symbol=symbols[0] if symbols else symbol,
+                asset_symbol=resolved_symbol,
                 benchmark_rows=benchmark_rows,
                 benchmark_symbol=benchmark_symbol if benchmark_rows else None,
                 risk_free_rate_pct=args.risk_free_rate,
@@ -282,6 +387,7 @@ def main() -> None:
                 position_sizing_mode=args.position_sizing_mode,
                 position_sizing_value=args.position_sizing_value,
             )
+            symbols = [resolved_symbol] if resolved_symbol else []
         else:
             symbol_rows = {
                 item_symbol: resolve_price_data(
@@ -337,11 +443,24 @@ def main() -> None:
     if strategy.strategy_type == "basket_pattern":
         print(f"Basket alias:    {strategy.basket_alias}")
         print(f"Universe:        {', '.join(strategy.basket_universe)}")
+    if strategy.strategy_type == "single_asset_pattern":
+        print(f"Pattern symbol:  {strategy.pattern_symbol}")
+    if strategy.strategy_type == "buy_and_hold":
+        print(f"Hold symbol:     {strategy.hold_symbol}" if strategy.hold_symbol else f"Hold universe:   {', '.join(strategy.hold_universe)}")
     if strategy.strategy_type == "dca":
         print(f"DCA symbol:      {strategy.dca_symbol}")
         print(f"Frequency:       {strategy.dca_frequency}")
         print(f"Contribution:    {strategy.dca_amount_value} {strategy.dca_amount_mode}")
         print(f"Start trigger:   {strategy.dca_start_date or 'dataset start'}")
+    if strategy.strategy_type == "politician_copy":
+        print(f"Politician:      {strategy.politician_name}")
+        print(f"Action:          copy {strategy.politician_trade_action}s")
+        print(f"Disclosure lag:  {strategy.disclosure_delay_days} trading day(s)")
+        print(f"Data file:       {strategy.politician_data_path or 'data/politician_trades.csv'}")
+    if strategy.strategy_type == "news_keyword":
+        print(f"Keyword:         {strategy.news_keyword}")
+        print(f"News symbol:     {strategy.news_symbol}")
+        print(f"Sentiment:       {strategy.news_sentiment}")
     if asset_breakdown:
         print(f"Assets:          {', '.join(item.symbol for item in asset_breakdown)}")
         weight_map = build_target_weights(
@@ -360,6 +479,15 @@ def main() -> None:
         print(f"Original: {strategy_text}")
         print(f"LLM provider: {llm_translation.provider}")
         print(f"LLM model: {llm_translation.model}")
+        print(f"LLM compiler: {args.llm_compiler}")
+        if args.llm_compiler == "python":
+            print("Python:")
+            for line in (llm_translation.python_strategy or "").splitlines():
+                print(f"  {line}")
+        else:
+            print("DSL:")
+            for line in llm_translation.dsl_strategy.splitlines():
+                print(f"  {line}")
         print(f"Canonical: {llm_translation.canonical_strategy}")
         print(f"Explanation: {llm_translation.explanation}")
         if llm_translation.assumptions:
@@ -424,15 +552,53 @@ def main() -> None:
             print(f"Exit: any name {exit_label} {strategy.basket_exit_streak_length} days in a row")
         else:
             print("Exit: entry pattern breaks")
+    elif strategy.strategy_type == "single_asset_pattern":
+        signal_label = {
+            "open_green_streak": "opens green",
+            "open_red_streak": "opens red",
+            "green_day_streak": "green days",
+            "red_day_streak": "red days",
+        }.get(strategy.pattern_signal_kind, str(strategy.pattern_signal_kind))
+        print("Type:  single_asset_pattern")
+        print(f"Symbol: {strategy.pattern_symbol}")
+        print(f"Entry: {signal_label} {strategy.pattern_streak_length} days in a row")
+        if strategy.pattern_exit_signal_kind and strategy.pattern_exit_streak_length:
+            exit_label = {
+                "open_green_streak": "opens green",
+                "open_red_streak": "opens red",
+                "green_day_streak": "green days",
+                "red_day_streak": "red days",
+            }.get(strategy.pattern_exit_signal_kind, str(strategy.pattern_exit_signal_kind))
+            print(f"Exit: {exit_label} {strategy.pattern_exit_streak_length} days in a row")
+        else:
+            print("Exit: entry pattern breaks")
+    elif strategy.strategy_type == "buy_and_hold":
+        print("Type:  buy_and_hold")
+        print(f"Symbol: {strategy.hold_symbol}" if strategy.hold_symbol else f"Universe: {', '.join(strategy.hold_universe)}")
+        print("Entry: first bar of the dataset")
+        print("Exit: final bar of the dataset")
     elif strategy.strategy_type == "dca":
         print("Type:  dca")
         print(f"Symbol: {strategy.dca_symbol}")
         print(f"Plan: buy {strategy.dca_amount_value} {strategy.dca_amount_mode} every {strategy.dca_frequency}")
         print(f"Start: {strategy.dca_start_date or 'dataset start'}")
+    elif strategy.strategy_type == "politician_copy":
+        print("Type:  politician_copy")
+        print(f"Actor: {strategy.politician_name}")
+        print(f"Action: copy {strategy.politician_trade_action}s")
+        print(f"Delay: {strategy.disclosure_delay_days} trading day(s) after disclosure")
+        print(f"Hold:  {strategy.max_holding_days} days unless a later disclosed sell appears first")
+    elif strategy.strategy_type == "news_keyword":
+        print("Type:  news_keyword")
+        print(f"Symbol:{strategy.news_symbol}")
+        print(f"Signal:{strategy.news_sentiment or 'any'} news mentions of {strategy.news_keyword}")
+        print(f"Entry: above {strategy.news_spike_threshold:.2f}x the {strategy.news_lookback_days} day average")
+        print(f"Delay: {strategy.news_entry_delay_days} trading day(s)")
+        print(f"Exit:  {strategy.max_holding_days} days after entry")
     else:
         print(f"Type:  single_asset")
     print(f"Side:  {strategy.side}")
-    if strategy.strategy_type in {"pairs", "relative_strength", "leader_laggard", "ranking", "dca", "basket_pattern"}:
+    if strategy.strategy_type in {"pairs", "relative_strength", "leader_laggard", "ranking", "dca", "basket_pattern", "single_asset_pattern", "buy_and_hold", "politician_copy", "news_keyword"}:
         pass
     elif strategy.side == "both":
         print(f"Long entry:  {' AND '.join(condition.label for condition in strategy.long_entry_conditions)}")
@@ -458,6 +624,8 @@ def main() -> None:
     if result.position_sizing_value is not None:
         print(f"Sizing value:    {result.position_sizing_value}")
     print(f"Trades:          {len(result.trades)}")
+    if result.event_count is not None:
+        print(f"Events used:     {result.event_count}")
     if strategy.stop_loss_pct is not None:
         print(f"Stop loss:       {strategy.stop_loss_pct:.2f}%")
     if strategy.take_profit_pct is not None:

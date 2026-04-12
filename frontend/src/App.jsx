@@ -9,6 +9,7 @@ export function App() {
     strategy: EXAMPLE_STRATEGY,
     use_llm: true,
     llm_provider: "ollama",
+    llm_compiler: "python",
     llm_model: "",
     symbol: "",
     start: "",
@@ -24,18 +25,39 @@ export function App() {
     rebalance_frequency: "none",
     ranking_cash_buffer_pct: "",
     ranking_max_position_pct: "",
+    politician_data_path: "",
     cash: "10000",
   });
   const [result, setResult] = useState(null);
   const [history, setHistory] = useState([]);
   const [selectedRunIds, setSelectedRunIds] = useState([]);
   const [comparisonRuns, setComparisonRuns] = useState([]);
+  const [politicianDatasets, setPoliticianDatasets] = useState([]);
+  const [backendHealth, setBackendHealth] = useState({ status: "unknown", politician_auto_sync_available: false });
+  const [importFormat, setImportFormat] = useState("generic");
+  const [importDatasetName, setImportDatasetName] = useState("");
+  const [importSourceLabel, setImportSourceLabel] = useState("");
+  const [importFile, setImportFile] = useState(null);
+  const [importPreview, setImportPreview] = useState([]);
+  const [importMessage, setImportMessage] = useState("");
+  const [isImporting, setIsImporting] = useState(false);
   const [error, setError] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
 
+  const preferredPoliticianDataset =
+    politicianDatasets.find((dataset) => !dataset.is_default) || politicianDatasets[0] || null;
+  const activePoliticianDataset =
+    politicianDatasets.find((dataset) => dataset.path === form.politician_data_path) ||
+    (form.politician_data_path ? null : preferredPoliticianDataset);
+  const visiblePoliticianNames = activePoliticianDataset?.politicians?.slice(0, 8) || [];
+  const hiddenPoliticianCount = Math.max((activePoliticianDataset?.politicians?.length || 0) - visiblePoliticianNames.length, 0);
+  const activeDatasetKind = getPoliticianDatasetKind(activePoliticianDataset?.path, activePoliticianDataset?.is_default);
+
   useEffect(() => {
     void refreshHistory();
+    void refreshPoliticianDatasets();
+    void refreshBackendHealth();
   }, []);
 
   async function handleSubmit(event) {
@@ -44,6 +66,8 @@ export function App() {
     setError("");
 
     try {
+      const shouldLetBackendAutoResolvePoliticianDataset =
+        backendHealth.politician_auto_sync_available && /copy|track|follow|replicate/i.test(form.strategy);
       const response = await fetch("/api/backtest", {
         method: "POST",
         headers: {
@@ -51,6 +75,7 @@ export function App() {
         },
         body: JSON.stringify({
           ...form,
+          politician_data_path: shouldLetBackendAutoResolvePoliticianDataset ? "" : form.politician_data_path,
           cash: Number(form.cash),
           risk_free_rate_pct: Number(form.risk_free_rate_pct),
           commission_pct: Number(form.commission_pct),
@@ -85,6 +110,72 @@ export function App() {
     if (!response.ok) return;
     const payload = await response.json();
     setHistory(payload);
+  }
+
+  async function refreshBackendHealth() {
+    const response = await fetch("/api/health");
+    if (!response.ok) return;
+    const payload = await response.json();
+    setBackendHealth(payload);
+  }
+
+  async function refreshPoliticianDatasets() {
+    const response = await fetch("/api/politician-datasets");
+    if (!response.ok) return;
+    const payload = await response.json();
+    setPoliticianDatasets(payload);
+  }
+
+  async function handlePoliticianImport(event) {
+    event.preventDefault();
+    if (!importFile) {
+      setError("Choose a disclosure CSV to import first");
+      return;
+    }
+    setIsImporting(true);
+    setError("");
+    setImportMessage("");
+    try {
+      const body = new FormData();
+      body.append("file", importFile);
+      body.append("format", importFormat);
+      if (importDatasetName.trim()) body.append("dataset_name", importDatasetName.trim());
+      if (importSourceLabel.trim()) body.append("source_label", importSourceLabel.trim());
+      const response = await fetch("/api/politician-import", {
+        method: "POST",
+        body,
+      });
+      const payload = await response.json();
+      if (!response.ok) {
+        throw new Error(payload.error || "Could not import the disclosure file");
+      }
+      setImportPreview(payload.preview || []);
+      setPoliticianDatasets(payload.datasets || []);
+      setImportMessage(`Imported ${payload.dataset.row_count} disclosure rows into ${payload.dataset.name}.`);
+      updateField("politician_data_path", payload.dataset.path);
+      setImportDatasetName("");
+      setImportSourceLabel("");
+      setImportFile(null);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setIsImporting(false);
+    }
+  }
+
+  function usePoliticianDataset(path) {
+    updateField("politician_data_path", path);
+    const matched = politicianDatasets.find((dataset) => dataset.path === path);
+    setImportMessage(
+      matched
+        ? `Using ${matched.name} with ${matched.row_count} rows and ${matched.politicians?.length || 0} politician names.`
+        : `Using politician dataset at ${path}`,
+    );
+  }
+
+  function clearPoliticianDatasetSelection() {
+    updateField("politician_data_path", "");
+    setImportMessage("Cleared the manual politician dataset selection. The backend can now auto-sync based on the prompt.");
   }
 
   async function deleteHistoryItem(runId) {
@@ -240,6 +331,17 @@ export function App() {
                     >
                       <option value="ollama">Ollama</option>
                       <option value="openai">OpenAI</option>
+                    </select>
+                  </label>
+
+                  <label>
+                    LLM Compiler
+                    <select
+                      value={form.llm_compiler}
+                      onChange={(event) => updateField("llm_compiler", event.target.value)}
+                    >
+                      <option value="dsl">DSL</option>
+                      <option value="python">Python (Experimental)</option>
                     </select>
                   </label>
 
@@ -412,6 +514,15 @@ export function App() {
                       placeholder="Optional"
                     />
                   </label>
+
+                  <label>
+                    Politician Data CSV
+                    <input
+                      value={form.politician_data_path}
+                      onChange={(event) => updateField("politician_data_path", event.target.value)}
+                      placeholder="Optional, defaults to data/politician_trades.csv"
+                    />
+                  </label>
                 </div>
               </div>
             ) : null}
@@ -434,50 +545,190 @@ export function App() {
               </div>
               <EquityChart
                 strategyCurve={result.result.equity_curve}
-                benchmarkCurve={result.result.benchmark_equity_curve}
-                trades={result.result.trades}
-                strategyLabel={result.strategy.strategy_name || "Strategy"}
-                benchmarkLabel={result.result.benchmark_symbol || "Benchmark"}
+                benchmarkCurve={result.result.benchmark_symbol === "SPY" ? result.result.benchmark_equity_curve : []}
+                trades={[]}
+                strategyLabel={result.strategy.strategy_name || "Latest strategy"}
+                benchmarkLabel="S&P 500"
               />
             </div>
           ) : null}
         </section>
 
         <section className="panel">
-          <h2>CAPM alpha</h2>
+          <span className="eyebrow">Prompt Guide</span>
+          <h2>What works well</h2>
           <p>
-            Alpha is now estimated with a CAPM-style approach using aligned daily
-            strategy and benchmark returns plus your chosen annual risk-free rate.
+            The cleanest flow is still: describe the trade idea in plain English,
+            review the assumptions, then tighten the wording if the first pass is
+            a little off.
           </p>
-          <p>
-            You also get excess return, which is the simpler strategy return minus
-            benchmark return comparison over the full window.
-          </p>
-          <p>
-            Strategy text can now include phrases like stop loss, take profit, and
-            hold-for-N-days exits.
-          </p>
-          <p>
-            You can also run short-side strategies with phrasing like “Short when
-            ... Cover when ...”.
-          </p>
-          <p>
-            For multi-asset testing, enter comma-separated symbols like
-            “AAPL,MSFT,NVDA” and the app will run an equal-weight portfolio.
-          </p>
-          <p>
-            You can also supply custom weights like “AAPL:50,MSFT:30,NVDA:20”
-            and choose whether the portfolio drifts naturally or rebalances weekly or monthly.
-          </p>
-          <p>
-            Pairs trading is also supported with prompts like “Long AAPL and short MSFT when the 20 day ratio z-score of AAPL and MSFT is below -2. Exit when it is above 0.”
-          </p>
-          <p>
-            Cross-asset and rotation prompts also work, like “Buy NVDA when the 20 day relative strength of NVDA versus SMH is above 5%. Sell when it is below 1%.” or “Buy top 3 strongest of AAPL,MSFT,NVDA,AMZN each month based on 90 day momentum.”
-          </p>
-          <p>
-            Ranking rotation can also keep idle cash and cap each name, and the main charts now support hover, drag-to-pan, and zoom like a lightweight market app.
-          </p>
+
+          <div className="rule-block sidebar-block">
+            <span>Good Prompt Shapes</span>
+            <ul className="sidebar-list">
+              <li>Buy and hold ideas</li>
+              <li>Indicator entries and exits</li>
+              <li>Green/red streak rules</li>
+              <li>Pairs and relative-strength trades</li>
+              <li>Ranking and basket rotation</li>
+              <li>DCA or recurring buys</li>
+              <li>Keyword-driven news event trades</li>
+            </ul>
+          </div>
+
+          <div className="rule-block sidebar-block">
+            <span>Try These</span>
+            <div className="sidebar-examples">
+              <code>Long MSFT day one and hold.</code>
+              <code>Long MSFT and META day one and hold. Split the money evenly.</code>
+              <code>Buy SPY when it is in the green 2 days in a row.</code>
+              <code>Do pairs trading with coke and pepsi.</code>
+              <code>Buy top 2 strongest of AAPL,MSFT,NVDA,AMZN each month based on 90 day momentum.</code>
+              <code>Invest 100 dollars into SPY every week starting in 2000 and hold.</code>
+              <code>Buy XLE when "war" appears in the news more than usual and hold for 10 days.</code>
+            </div>
+          </div>
+
+          <div className="rule-block sidebar-block">
+            <span>What The App Shows Back</span>
+            <p>
+              You will see the interpreted strategy, assumptions, and the exact
+              generated format used for the run. That makes it easier to spot when
+              the app filled in a ticker, defaulted a threshold, or simplified a
+              vague idea.
+            </p>
+          </div>
+
+          <div className="rule-block sidebar-block">
+            <span>Compiler Mode</span>
+            <p>
+              <strong>Python (Experimental)</strong> is the default now because it
+              is more flexible with natural prompts. <strong>DSL</strong> is still
+              there when you want the more rigid, validator-friendly path.
+            </p>
+          </div>
+
+          <div className="rule-block sidebar-block">
+            <span>Politician Data Import</span>
+            <p className={`sync-status ${backendHealth.politician_auto_sync_available ? "sync-status-on" : "sync-status-off"}`}>
+              {backendHealth.politician_auto_sync_available
+                ? "Politician auto-sync is available in this backend session."
+                : "Politician auto-sync is not available in this backend session. Set POLITICIAN_TRACKER_API_KEY and restart the backend to auto-fetch new politician profiles."}
+            </p>
+            <p>
+              Import or select a disclosure dataset first, then prompt with one of the politician names
+              shown below. The active dataset controls which names the backtester can actually follow.
+            </p>
+            <form className="import-form" onSubmit={handlePoliticianImport}>
+              <label>
+                Format
+                <select value={importFormat} onChange={(event) => setImportFormat(event.target.value)}>
+                  <option value="generic">Generic</option>
+                  <option value="house">House</option>
+                  <option value="senate">Senate</option>
+                </select>
+              </label>
+              <label>
+                Dataset Name
+                <input
+                  value={importDatasetName}
+                  onChange={(event) => setImportDatasetName(event.target.value)}
+                  placeholder="Pelosi House PTRs"
+                />
+              </label>
+              <label>
+                Source Label
+                <input
+                  value={importSourceLabel}
+                  onChange={(event) => setImportSourceLabel(event.target.value)}
+                  placeholder="Optional source note"
+                />
+              </label>
+              <label>
+                CSV File
+                <input
+                  type="file"
+                  accept=".csv,text/csv"
+                  onChange={(event) => setImportFile(event.target.files?.[0] || null)}
+                />
+              </label>
+              <button type="submit" className="secondary-button" disabled={isImporting}>
+                {isImporting ? "Importing..." : "Import disclosure CSV"}
+              </button>
+            </form>
+            {importMessage ? <p className="import-message">{importMessage}</p> : null}
+            {importPreview.length ? (
+              <div className="table-wrap" style={{ marginTop: 12 }}>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Politician</th>
+                      <th>Symbol</th>
+                      <th>Disclosed</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {importPreview.map((row, index) => (
+                      <tr key={`${row.politician}-${row.symbol}-${index}`}>
+                        <td>{row.politician}</td>
+                        <td>{row.symbol}</td>
+                        <td>{row.disclosed_date}</td>
+                        <td>{row.action}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : null}
+            <div className="dataset-card active-dataset-card">
+              <span>Active Dataset</span>
+              {activePoliticianDataset ? (
+                <>
+                  <strong>{activePoliticianDataset.name}</strong>
+                  <p className={`dataset-badge dataset-badge-${activeDatasetKind}`}>
+                    {labelPoliticianDatasetKind(activeDatasetKind)}
+                  </p>
+                  <p>{activePoliticianDataset.row_count} rows loaded from {activePoliticianDataset.path}</p>
+                  <p>
+                    Available politician names:{" "}
+                    {visiblePoliticianNames.length ? visiblePoliticianNames.join(", ") : "none found"}
+                    {hiddenPoliticianCount > 0 ? `, +${hiddenPoliticianCount} more` : ""}
+                  </p>
+                  <div className="dataset-actions">
+                    <button type="button" className="secondary-button" onClick={() => clearPoliticianDatasetSelection()}>
+                      Clear manual selection
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <p>No active politician dataset yet. Import one below or leave the field blank to use the default CSV.</p>
+              )}
+            </div>
+            <div className="dataset-list">
+              {politicianDatasets.map((dataset) => (
+                <div
+                  key={dataset.path}
+                  className={`dataset-item ${activePoliticianDataset?.path === dataset.path ? "dataset-item-active" : ""}`}
+                >
+                  <div>
+                    <strong>{dataset.name}</strong>
+                    <span>{dataset.row_count} rows</span>
+                    <span>{labelPoliticianDatasetKind(getPoliticianDatasetKind(dataset.path, dataset.is_default))}</span>
+                    <span>
+                      {dataset.politicians?.length
+                        ? `${dataset.politicians.slice(0, 6).join(", ")}${dataset.politicians.length > 6 ? ", ..." : ""}`
+                        : "No politician names found"}
+                    </span>
+                  </div>
+                  <button type="button" className="secondary-button" onClick={() => usePoliticianDataset(dataset.path)}>
+                    {activePoliticianDataset?.path === dataset.path ? "Active" : "Use"}
+                  </button>
+                </div>
+              ))}
+              {!politicianDatasets.length ? <p>No imported politician datasets yet.</p> : null}
+            </div>
+          </div>
         </section>
       </main>
 
@@ -599,6 +850,7 @@ function ResultsView({ payload }) {
   if (payload.result.avg_net_exposure_pct != null) metricItems.push(["Avg Net Exposure", formatPercent(payload.result.avg_net_exposure_pct)]);
   if (payload.result.signal_mean != null) metricItems.push(["Signal Mean", payload.result.signal_mean.toFixed(2)]);
   if (payload.result.signal_stddev != null) metricItems.push(["Signal StdDev", payload.result.signal_stddev.toFixed(2)]);
+  if (payload.result.event_count != null) metricItems.push(["Events Used", String(payload.result.event_count)]);
 
   return (
     <section className="results-stack">
@@ -629,11 +881,34 @@ function ResultsView({ payload }) {
           <div className="rule-block">
             <span>LLM Translation</span>
             <p><strong>Original:</strong> {payload.strategy.original_text}</p>
+            <p><strong>Compiler:</strong> {payload.llm_translation.compiler || "dsl"}</p>
+            {payload.llm_translation.compiler === "python" ? (
+              <>
+                <p><strong>Python:</strong></p>
+                <pre className="dsl-block">{payload.llm_translation.python_strategy || "No Python returned."}</pre>
+              </>
+            ) : (
+              <>
+                <p><strong>DSL:</strong></p>
+                <pre className="dsl-block">{payload.llm_translation.dsl_strategy || "No DSL returned."}</pre>
+              </>
+            )}
             <p><strong>Canonical:</strong> {payload.llm_translation.canonical_strategy}</p>
             <p><strong>What it did:</strong> {payload.llm_translation.explanation || "No explanation provided."}</p>
             <p><strong>Provider:</strong> {payload.llm_translation.provider || "N/A"}</p>
             <p><strong>Model:</strong> {payload.llm_translation.model || "N/A"}</p>
-            <p><strong>Assumptions:</strong> {payload.llm_translation.assumptions?.length ? payload.llm_translation.assumptions.join(" | ") : "none"}</p>
+            <div>
+              <strong>Assumptions:</strong>
+              {payload.llm_translation.assumptions?.length ? (
+                <ul className="assumption-list">
+                  {payload.llm_translation.assumptions.map((assumption) => (
+                    <li key={assumption}>{assumption}</li>
+                  ))}
+                </ul>
+              ) : (
+                <p>none</p>
+              )}
+            </div>
           </div>
         ) : null}
         {buildStrategyBlocks(payload.strategy)}
@@ -649,7 +924,7 @@ function ResultsView({ payload }) {
           </p>
           <p>{payload.dataset.rows} rows</p>
           <p>Symbols: {payload.dataset.symbols?.length ? payload.dataset.symbols.join(", ") : "N/A"}</p>
-            <p>{payload.strategy.strategy_type === "ranking" ? "Portfolio: ranking rotation" : payload.strategy.strategy_type === "dca" ? "Portfolio: recurring single-asset investing" : payload.strategy.strategy_type === "basket_pattern" ? "Portfolio: named basket rule" : payload.asset_breakdown?.length ? "Portfolio: multi-asset across shared dates" : "Portfolio: single asset"}</p>
+          <p>{payload.strategy.strategy_type === "ranking" ? "Portfolio: ranking rotation" : payload.strategy.strategy_type === "dca" ? "Portfolio: recurring single-asset investing" : payload.strategy.strategy_type === "basket_pattern" ? "Portfolio: named basket rule" : payload.strategy.strategy_type === "single_asset_pattern" ? "Portfolio: single-asset candle pattern rule" : payload.strategy.strategy_type === "buy_and_hold" ? "Portfolio: buy and hold" : payload.strategy.strategy_type === "politician_copy" ? "Portfolio: event-driven politician copy trading" : payload.strategy.strategy_type === "news_keyword" ? "Portfolio: keyword-driven news event trading" : payload.asset_breakdown?.length ? "Portfolio: multi-asset across shared dates" : "Portfolio: single asset"}</p>
           <p>Benchmark: {payload.result.benchmark_symbol || "N/A"}</p>
           <p>Risk-free rate: {maybePercent(payload.result.risk_free_rate_pct)}</p>
           <p>Commission: {maybePercent(payload.execution.commission_pct)}</p>
@@ -658,13 +933,39 @@ function ResultsView({ payload }) {
           <p>Side: {payload.result.side}</p>
           <p>Sizing: {payload.execution.position_sizing_mode}{payload.execution.position_sizing_value != null ? ` (${payload.execution.position_sizing_value})` : ""}</p>
           <p>Last signal: {maybeNumber(payload.result.signal_last)}</p>
+          {payload.strategy.strategy_type === "politician_copy" ? (
+            <>
+              <p>Actor: {payload.strategy.politician_name}</p>
+              <p>Disclosure delay: {payload.strategy.disclosure_delay_days} trading day(s)</p>
+              <p>Events used: {payload.result.event_count ?? "N/A"}</p>
+              <p>Politician data: {payload.execution.politician_data_path || "data/politician_trades.csv"}</p>
+              <p className={`dataset-badge dataset-badge-${getPoliticianDatasetKind(payload.execution.politician_data_path)}`}>
+                {labelPoliticianDatasetKind(getPoliticianDatasetKind(payload.execution.politician_data_path))}
+              </p>
+              {getPoliticianDatasetKind(payload.execution.politician_data_path) === "auto" ? (
+                <p>Auto-synced this politician profile from the API and cached it locally before running the backtest.</p>
+              ) : null}
+            </>
+          ) : null}
+          {payload.strategy.strategy_type === "news_keyword" ? (
+            <>
+              <p>Keyword: {payload.strategy.news_keyword}</p>
+              <p>News symbol: {payload.strategy.news_symbol}</p>
+              <p>Sentiment: {payload.strategy.news_sentiment || "any"}</p>
+              <p>Lookback: {payload.strategy.news_lookback_days} days</p>
+              <p>Spike threshold: {payload.strategy.news_spike_threshold}x</p>
+              <p>Entry delay: {payload.strategy.news_entry_delay_days || 1} trading day(s)</p>
+              <p>Events used: {payload.result.event_count ?? "N/A"}</p>
+              <p>News source: {payload.execution.news_source_label || payload.result.event_source_label || "gdelt_news_keyword"}</p>
+            </>
+          ) : null}
           {payload.strategy.strategy_type === "ranking" ? (
             <>
               <p>Ranking cash buffer: {maybePercent(payload.execution.ranking_cash_buffer_pct)}</p>
               <p>Ranking max per name: {maybePercent(payload.execution.ranking_max_position_pct)}</p>
             </>
           ) : null}
-          {payload.strategy.strategy_type !== "pairs" && payload.strategy.strategy_type !== "dca" && payload.strategy.strategy_type !== "basket_pattern" ? (
+          {payload.strategy.strategy_type !== "pairs" && payload.strategy.strategy_type !== "dca" && payload.strategy.strategy_type !== "basket_pattern" && payload.strategy.strategy_type !== "politician_copy" && payload.strategy.strategy_type !== "news_keyword" ? (
             <>
               <p>Allocation: {payload.execution.portfolio_allocation_mode}</p>
               <p>Rebalance: {payload.execution.rebalance_frequency}</p>
@@ -790,7 +1091,7 @@ function EquityChart({ strategyCurve, benchmarkCurve, trades, strategyLabel = "S
       valueFormatter={formatCurrency}
       series={[
         { label: strategyLabel, color: "#5eead4", strokeWidth: 4, curve: strategyCurve },
-        { label: benchmarkLabel, color: "#f59e0b", strokeWidth: 3, dashArray: "8 8", curve: benchmarkCurve },
+        ...(benchmarkCurve?.length ? [{ label: benchmarkLabel, color: "#f59e0b", strokeWidth: 3, dashArray: "8 8", curve: benchmarkCurve }] : []),
       ]}
       markers={markers}
       height={320}
@@ -1180,6 +1481,23 @@ function maybeNumber(value) {
   return value == null ? "N/A" : value.toFixed(2);
 }
 
+function getPoliticianDatasetKind(path, isDefault = false) {
+  if (isDefault) return "fallback";
+  if (!path) return "manual";
+  const normalized = String(path).toLowerCase();
+  if (normalized.includes("/auto_") || normalized.includes("\\auto_")) return "auto";
+  if (normalized.includes("politician_datasets")) return "imported";
+  if (normalized.endsWith("data/politician_trades.csv")) return "fallback";
+  return "manual";
+}
+
+function labelPoliticianDatasetKind(kind) {
+  if (kind === "auto") return "Auto-synced profile dataset";
+  if (kind === "imported") return "Imported dataset";
+  if (kind === "fallback") return "Synthetic fallback dataset";
+  return "Manual dataset";
+}
+
 function formatByKind(value, kind) {
   if (value == null) return "N/A";
   if (kind === "percent") return formatPercent(value);
@@ -1197,6 +1515,8 @@ function normalizeCurve(curve) {
 function buildRiskControlText(strategy) {
   const controls = [];
   if (strategy.strategy_type === "dca") return "hold until the final bar";
+  if (strategy.strategy_type === "politician_copy") return `enter ${strategy.disclosure_delay_days || 1} trading day(s) after disclosure, then hold ${strategy.max_holding_days || 30} days or until a later disclosed sell`;
+  if (strategy.strategy_type === "news_keyword") return `enter ${strategy.news_entry_delay_days || 1} trading day(s) after a news spike, then hold ${strategy.max_holding_days || 10} trading days`;
   if (strategy.stop_loss_pct != null) controls.push(`stop loss ${strategy.stop_loss_pct.toFixed(2)}%`);
   if (strategy.take_profit_pct != null) controls.push(`take profit ${strategy.take_profit_pct.toFixed(2)}%`);
   if (strategy.max_holding_days != null) controls.push(`max hold ${strategy.max_holding_days} bars`);
@@ -1237,6 +1557,68 @@ function buildStrategyBlocks(strategy) {
     );
   }
 
+  if (strategy.strategy_type === "politician_copy") {
+    return (
+      <>
+        <div className="rule-block">
+          <span>Type</span>
+          <p>Politician copy trading</p>
+        </div>
+        <div className="rule-block">
+          <span>Actor</span>
+          <p>{strategy.politician_name}</p>
+        </div>
+        <div className="rule-block">
+          <span>Action</span>
+          <p>{`Follow disclosed ${strategy.politician_trade_action}s`}</p>
+        </div>
+        <div className="rule-block">
+          <span>Entry</span>
+          <p>{`${strategy.disclosure_delay_days || 1} trading day(s) after disclosure`}</p>
+        </div>
+        <div className="rule-block">
+          <span>Exit</span>
+          <p>{`${strategy.max_holding_days || 30} days later or sooner if a later disclosed sell appears`}</p>
+        </div>
+      </>
+    );
+  }
+
+  if (strategy.strategy_type === "news_keyword") {
+    return (
+      <>
+        <div className="rule-block">
+          <span>Type</span>
+          <p>Keyword news event</p>
+        </div>
+        <div className="rule-block">
+          <span>Symbol</span>
+          <p>{strategy.news_symbol}</p>
+        </div>
+        <div className="rule-block">
+          <span>Keyword</span>
+          <p>{strategy.news_keyword}</p>
+        </div>
+        <div className="rule-block">
+          <span>Signal</span>
+          <p>{`mentions above ${strategy.news_spike_threshold}x the ${strategy.news_lookback_days} day average`}</p>
+        </div>
+        <div className="rule-block">
+          <span>Sentiment</span>
+          <p>{strategy.news_sentiment || "any"}</p>
+        </div>
+        <div className="rule-block">
+          <span>Entry</span>
+          <p>{`${strategy.news_entry_delay_days || 1} trading day(s) after the spike`}</p>
+        </div>
+        <div className="rule-block">
+          <span>Exit</span>
+          <p>{`${strategy.max_holding_days || 10} trading days later`}</p>
+        </div>
+      </>
+    );
+  }
+
   if (strategy.strategy_type === "basket_pattern") {
     const signalNameMap = {
       open_green_streak: "open green",
@@ -1264,6 +1646,66 @@ function buildStrategyBlocks(strategy) {
             ? `Any name ${signalNameMap[strategy.basket_exit_signal_kind] || strategy.basket_exit_signal_kind} ${strategy.basket_exit_streak_length} days in a row`
             : "Entry pattern breaks"}</p>
         </div>
+      </>
+    );
+  }
+
+  if (strategy.strategy_type === "single_asset_pattern") {
+    const signalNameMap = {
+      open_green_streak: "open green",
+      open_red_streak: "open red",
+      green_day_streak: "green day",
+      red_day_streak: "red day",
+    };
+    return (
+      <>
+        <div className="rule-block">
+          <span>Type</span>
+          <p>Single-asset pattern</p>
+        </div>
+        <div className="rule-block">
+          <span>Symbol</span>
+          <p>{strategy.pattern_symbol}</p>
+        </div>
+        <div className="rule-block">
+          <span>Entry</span>
+          <p>{`${signalNameMap[strategy.pattern_signal_kind] || strategy.pattern_signal_kind} ${strategy.pattern_streak_length} days in a row`}</p>
+        </div>
+        <div className="rule-block">
+          <span>Exit</span>
+          <p>{strategy.pattern_exit_signal_kind && strategy.pattern_exit_streak_length
+            ? `${signalNameMap[strategy.pattern_exit_signal_kind] || strategy.pattern_exit_signal_kind} ${strategy.pattern_exit_streak_length} days in a row`
+            : "Entry pattern breaks"}</p>
+        </div>
+      </>
+    );
+  }
+
+  if (strategy.strategy_type === "buy_and_hold") {
+    return (
+      <>
+        <div className="rule-block">
+          <span>Type</span>
+          <p>Buy and hold</p>
+        </div>
+        <div className="rule-block">
+          <span>{strategy.hold_universe?.length > 1 ? "Universe" : "Symbol"}</span>
+          <p>{strategy.hold_universe?.length > 1 ? strategy.hold_universe.join(", ") : strategy.hold_symbol}</p>
+        </div>
+        <div className="rule-block">
+          <span>Entry</span>
+          <p>First bar of the dataset</p>
+        </div>
+        <div className="rule-block">
+          <span>Exit</span>
+          <p>Final bar of the dataset</p>
+        </div>
+        {strategy.hold_universe?.length > 1 ? (
+          <div className="rule-block">
+            <span>Allocation</span>
+            <p>Equal split across the named symbols</p>
+          </div>
+        ) : null}
       </>
     );
   }

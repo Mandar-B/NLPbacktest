@@ -32,10 +32,12 @@
 - Ranking cash buffers and max-per-name caps
 - Recurring investing and DCA strategies with daily, weekly, or monthly purchases
 - Named basket rules like `MAG7` with open/green streak conditions
+- Politician disclosure copy-trading from a local CSV event file
 - Turnover, exposure, and signal diagnostics in backtest results
 - Saved-run comparison with normalized equity overlays
 - Interactive frontend charts with hover, drag-to-pan, and zoom controls
 - Optional LLM translation with pluggable providers like Ollama or OpenAI
+- Internal strategy DSL so the LLM targets a stable intermediate format instead of raw parser text
 
 ## Quick start
 
@@ -84,6 +86,79 @@ Named basket streak mode:
 ```bash
 python3 main.py --start 2024-01-01 --end 2024-12-31 --benchmark-symbol SPY --strategy "Buy MAG 7 every time it opens in the green 2 days in a row."
 ```
+
+Politician copy-trading mode:
+
+```bash
+python3 main.py --benchmark-symbol SPY --politician-data data/politician_trades.csv --strategy "Copy Nancy Pelosi's moves and hold for 30 days."
+```
+
+The politician CSV should include:
+
+```text
+politician,symbol,disclosed_date,transaction_date,action,owner,source
+```
+
+The checked-in [`data/politician_trades.csv`](/Users/Mandar/Desktop/NLPbacktest/data/politician_trades.csv) file is synthetic example data so you can test the workflow safely. For real data, export or normalize disclosures from official sources like the House Clerk and Senate EFD portals into that CSV shape.
+
+To normalize a raw disclosure CSV export into that shape:
+
+```bash
+python3 import_politician_data.py data/sample_politician_import.csv --output data/politician_trades.csv
+```
+
+For source-specific mappings, you can use:
+
+```bash
+python3 import_politician_data.py data/sample_politician_import.csv --format house --output data/politician_trades.csv
+```
+
+```bash
+python3 import_politician_data.py data/sample_senate_politician_import.csv --format senate --output data/politician_trades.csv
+```
+
+If you have a Politician Trade Tracker / RapidAPI key, you can also sync public endpoint data directly into the same normalized CSV shape:
+
+```bash
+export POLITICIAN_TRACKER_API_KEY=your_key_here
+python3 import_politician_data.py --provider politiciantradetracker --endpoint committee --query-value Intelligence --output data/politician_trades.csv
+```
+
+To sync one politician's full profile and trade history directly:
+
+```bash
+export POLITICIAN_TRACKER_API_KEY=your_key_here
+python3 import_politician_data.py --provider politiciantradetracker --endpoint profile --query-value "Nancy Pelosi" --output data/politician_trades.csv
+```
+
+Supported API-backed sync endpoints are:
+
+- `latest`
+- `profile`
+- `chamber`
+- `party`
+- `sector`
+- `asset`
+- `state`
+- `committee`
+
+Some endpoints require `--query-value`, and the free plan is rate-limited, so this path is best used as a light sync step rather than a high-frequency live data source.
+
+The importer currently looks for common columns like:
+
+- `Representative` / `Senator` / `Member` / `Politician`
+- `Ticker` or an asset description like `Apple Inc. (AAPL)`
+- `Filing Date`
+- `Transaction Date`
+- `Transaction Type`
+
+It normalizes those into:
+
+```text
+politician,symbol,disclosed_date,transaction_date,action,owner,source
+```
+
+`--format generic` keeps the looser column guessing logic. `house` and `senate` prefer source-specific column names first.
 
 Other curated universe aliases currently supported:
 - `FAANG`
@@ -170,15 +245,32 @@ The frontend calls `POST /api/backtest` and displays:
 - ranking cash buffer and max-per-name controls
 - interactive charts with hover, panning, and zooming
 - optional LLM translation with original-vs-canonical strategy display
+- DSL display showing the exact intermediate strategy block used for execution
 
 ## Optional LLM translation
 
 The backtester can optionally use an LLM to rewrite broader natural language into the canonical strategy language that the deterministic parser understands.
 
+Under the hood, the LLM now targets a small internal DSL first, and the app compiles that DSL into the existing `StrategySpec` model. That makes vague prompts more reliable and lets the UI show:
+
+- the original prompt
+- the generated DSL
+- the readable canonical rewrite
+- the assumptions used to fill in missing details
+
+Example DSL:
+
+```text
+TYPE: single_asset
+SIDE: long
+ENTRY: SMA(10) crosses_above SMA(20) AND RSI(14) below 65
+EXIT: SMA(10) crosses_below SMA(20) OR RSI(14) above 75
+```
+
 Recommended low-cost setup:
 
 ```bash
-ollama pull llama3.2:3b
+ollama pull gemma3:1b
 ```
 
 Then in the CLI:
@@ -190,7 +282,7 @@ python3 main.py --symbol AAPL --start 2024-01-01 --end 2024-12-31 --use-llm --ll
 Environment options:
 
 - `LLM_PROVIDER`: default translator provider, defaults to `ollama`
-- `OLLAMA_MODEL`: default Ollama model, defaults to `llama3.2:3b`
+- `OLLAMA_MODEL`: default Ollama model, defaults to `gemma3:1b`
 - `OLLAMA_BASE_URL`: defaults to `http://127.0.0.1:11434`
 - `OPENAI_API_KEY`: required only for the OpenAI provider
 - `OPENAI_MODEL`: optional default OpenAI model
@@ -199,7 +291,9 @@ Notes:
 
 - Ollama is local-first and avoids per-call API pricing.
 - OpenAI remains available as an optional provider.
-- The deterministic parser/backtester still handles the actual execution logic after translation.
+- The DSL compiler and deterministic backtester still handle the actual execution logic after translation.
+- The app now tries direct parser matches and deterministic assumption-based fallbacks before relying on the local model for harder rewrites.
+- When the app fills in missing details, it returns those assumptions in the UI so the user can inspect and refine them.
 
 Benchmark analytics now include:
 

@@ -462,6 +462,15 @@ def _exit_reason(
     current_price: float,
     entry_index: int,
 ) -> str | None:
+    if strategy.strategy_type == "buy_and_hold":
+        return None
+    if strategy.strategy_type == "single_asset_pattern":
+        if strategy.pattern_exit_signal_kind is not None and strategy.pattern_exit_streak_length is not None:
+            if _single_asset_pattern_matches(rows, index, strategy.pattern_exit_signal_kind, strategy.pattern_exit_streak_length):
+                return "rule"
+        elif not _single_asset_pattern_matches(rows, index, strategy.pattern_signal_kind, strategy.pattern_streak_length):
+            return "rule"
+
     exit_conditions = _exit_conditions_for_side(strategy, side)
     if _any_condition_matches(rows, index, exit_conditions):
         return "rule"
@@ -544,6 +553,10 @@ def _entry_side(
     index: int,
     strategy: StrategySpec,
 ) -> str | None:
+    if strategy.strategy_type == "buy_and_hold":
+        return strategy.side if index == 0 else None
+    if strategy.strategy_type == "single_asset_pattern":
+        return "long" if _single_asset_pattern_matches(rows, index, strategy.pattern_signal_kind, strategy.pattern_streak_length) else None
     long_conditions = _entry_conditions_for_side(strategy, "long")
     short_conditions = _entry_conditions_for_side(strategy, "short")
     if long_conditions and _all_conditions_match(rows, index, long_conditions):
@@ -579,6 +592,46 @@ def _exit_conditions_for_side(strategy: StrategySpec, side: str) -> list[Conditi
         if strategy.side == "short":
             return strategy.exit_conditions
     return []
+
+
+def _single_asset_pattern_matches(
+    rows: list[dict[str, float | str | None]],
+    index: int,
+    signal_kind: str | None,
+    streak_length: int | None,
+) -> bool:
+    if signal_kind is None or streak_length is None or streak_length <= 0:
+        return False
+    minimum_index = streak_length if signal_kind in {"open_green_streak", "open_red_streak"} else streak_length - 1
+    if index < minimum_index:
+        return False
+    for offset in range(streak_length):
+        row_index = index - offset
+        if row_index < 0 or not _single_asset_signal_on_row(rows, row_index, signal_kind):
+            return False
+    return True
+
+
+def _single_asset_signal_on_row(
+    rows: list[dict[str, float | str | None]],
+    index: int,
+    signal_kind: str,
+) -> bool:
+    row = rows[index]
+    open_price = float(row["open"])
+    close_price = float(row["close"])
+    if signal_kind == "green_day_streak":
+        return close_price > open_price
+    if signal_kind == "red_day_streak":
+        return close_price < open_price
+    if index == 0:
+        return False
+    prior_close = float(rows[index - 1]["close"])
+    if signal_kind == "open_green_streak":
+        return open_price > prior_close
+    if signal_kind == "open_red_streak":
+        return open_price < prior_close
+    return False
 
 
 def _benchmark_comparison(

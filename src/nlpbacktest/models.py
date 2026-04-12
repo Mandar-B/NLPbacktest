@@ -13,10 +13,11 @@ PortfolioAllocationMode = Literal["equal_weight", "custom_weight"]
 RebalanceFrequency = Literal["none", "weekly", "monthly"]
 ContributionFrequency = Literal["daily", "weekly", "monthly"]
 DCAAmountMode = Literal["shares", "dollars"]
-StrategyType = Literal["single_asset", "pairs", "relative_strength", "leader_laggard", "ranking", "dca", "basket_pattern"]
+StrategyType = Literal["single_asset", "buy_and_hold", "single_asset_pattern", "pairs", "relative_strength", "leader_laggard", "ranking", "dca", "basket_pattern", "politician_copy", "news_keyword"]
 PairSignalKind = Literal["ratio_zscore", "ratio_momentum", "spread_zscore", "spread_momentum", "ratio_bollinger", "spread_bollinger"]
 RelativeStrengthSignalKind = Literal["relative_strength"]
 BasketSignalKind = Literal["green_day_streak", "red_day_streak", "open_green_streak", "open_red_streak"]
+NewsSentiment = Literal["any", "positive", "negative"]
 
 
 @dataclass(slots=True)
@@ -71,6 +72,8 @@ class StrategySpec:
     stop_loss_pct: float | None = None
     take_profit_pct: float | None = None
     max_holding_days: int | None = None
+    hold_symbol: str | None = None
+    hold_universe: list[str] = field(default_factory=list)
     pair_base_symbol: str | None = None
     pair_quote_symbol: str | None = None
     pair_signal_kind: PairSignalKind | None = None
@@ -98,11 +101,26 @@ class StrategySpec:
     basket_streak_length: int | None = None
     basket_exit_signal_kind: BasketSignalKind | None = None
     basket_exit_streak_length: int | None = None
+    pattern_symbol: str | None = None
+    pattern_signal_kind: BasketSignalKind | None = None
+    pattern_streak_length: int | None = None
+    pattern_exit_signal_kind: BasketSignalKind | None = None
+    pattern_exit_streak_length: int | None = None
     dca_symbol: str | None = None
     dca_frequency: ContributionFrequency | None = None
     dca_amount_mode: DCAAmountMode | None = None
     dca_amount_value: float | None = None
     dca_start_date: str | None = None
+    politician_name: str | None = None
+    politician_trade_action: str | None = None
+    disclosure_delay_days: int | None = None
+    politician_data_path: str | None = None
+    news_symbol: str | None = None
+    news_keyword: str | None = None
+    news_lookback_days: int | None = None
+    news_spike_threshold: float | None = None
+    news_sentiment: NewsSentiment | None = None
+    news_entry_delay_days: int | None = None
 
     def required_indicators(self) -> list[IndicatorSpec]:
         seen: dict[tuple[str, int | None], IndicatorSpec] = {}
@@ -172,6 +190,8 @@ class BacktestResult:
     signal_mean: float | None = None
     signal_stddev: float | None = None
     signal_last: float | None = None
+    event_count: int | None = None
+    event_source_label: str | None = None
 
 
 @dataclass(slots=True)

@@ -13,3 +13,6 @@ frontend/dist/
 reports/
 data/backtest_history.json
 data/backtest_runs/
+data/politician_datasets/
+.env
+.env.*

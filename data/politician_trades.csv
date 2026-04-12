@@ -1,0 +1,4 @@
+politician,symbol,disclosed_date,transaction_date,action,owner,source
+Example Politician,AAPL,2024-01-10,2024-01-08,purchase,self,synthetic-example
+Example Politician,SPY,2024-02-15,2024-02-13,purchase,self,synthetic-example
+Example Politician,AAPL,2024-03-20,2024-03-18,sale,self,synthetic-example

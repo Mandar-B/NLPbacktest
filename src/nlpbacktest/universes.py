@@ -19,7 +19,7 @@ UNIVERSE_DEFINITIONS: dict[str, dict[str, object]] = {
         "assumption": "Assumed big tech = AAPL, MSFT, NVDA, AMZN, META, GOOGL.",
     },
     "SEMIS": {
-        "aliases": ["semis", "semiconductors", "chips", "chip stocks"],
+        "aliases": ["semis", "semiconductors", "semiconductor", "semiconductor names", "chips", "chip stocks", "chip names"],
         "symbols": ["NVDA", "AMD", "AVGO", "QCOM", "MU", "INTC", "TSM", "ASML", "AMAT", "LRCX"],
         "assumption": "Assumed semis = NVDA, AMD, AVGO, QCOM, MU, INTC, TSM, ASML, AMAT, LRCX.",
     },
@@ -34,7 +34,7 @@ UNIVERSE_DEFINITIONS: dict[str, dict[str, object]] = {
         "assumption": "Assumed oil majors = XOM, CVX, SHEL, BP, TTE.",
     },
     "BANKS": {
-        "aliases": ["banks", "big banks", "money center banks"],
+        "aliases": ["banks", "bank", "bank stocks", "bank names", "big banks", "money center banks"],
         "symbols": ["JPM", "BAC", "C", "WFC", "GS", "MS"],
         "assumption": "Assumed banks = JPM, BAC, C, WFC, GS, MS.",
     },

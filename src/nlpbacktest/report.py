@@ -78,6 +78,8 @@ def _render_html(
         metric_cards.append(("Signal Mean", _format_optional_number(result.signal_mean)))
     if result.signal_stddev is not None:
         metric_cards.append(("Signal StdDev", _format_optional_number(result.signal_stddev)))
+    if result.event_count is not None:
+        metric_cards.append(("Events Used", str(result.event_count)))
     metric_html = "".join(
         f"<div class='metric-card'><span class='metric-label'>{html.escape(label)}</span>"
         f"<strong class='metric-value'>{html.escape(value)}</strong></div>"
@@ -608,6 +610,13 @@ def _format_optional_number(value: float | None) -> str:
 
 def _build_risk_controls(strategy: StrategySpec) -> str:
     controls: list[str] = []
+    if strategy.strategy_type == "politician_copy":
+        return f"enter {strategy.disclosure_delay_days or 1} trading day(s) after disclosure, then hold {strategy.max_holding_days or 30} days or until a later disclosed sell"
+    if strategy.strategy_type == "news_keyword":
+        return (
+            f"enter {strategy.news_entry_delay_days or 1} trading day(s) after a news spike, "
+            f"then hold {strategy.max_holding_days or 10} trading days"
+        )
     if strategy.stop_loss_pct is not None:
         controls.append(f"stop loss {strategy.stop_loss_pct:.2f}%")
     if strategy.take_profit_pct is not None:
@@ -712,6 +721,38 @@ def _build_strategy_logic(strategy: StrategySpec) -> str:
                 ),
             ),
         ]
+    elif strategy.strategy_type == "single_asset_pattern":
+        signal_name_map = {
+            "open_green_streak": "open green",
+            "open_red_streak": "open red",
+            "green_day_streak": "green day",
+            "red_day_streak": "red day",
+        }
+        blocks = [
+            ("Type", "Single-asset pattern"),
+            ("Symbol", str(strategy.pattern_symbol)),
+            (
+                "Entry",
+                f"{signal_name_map.get(strategy.pattern_signal_kind, str(strategy.pattern_signal_kind))} {strategy.pattern_streak_length} days in a row",
+            ),
+            (
+                "Exit",
+                (
+                    f"{signal_name_map.get(strategy.pattern_exit_signal_kind, str(strategy.pattern_exit_signal_kind))} {strategy.pattern_exit_streak_length} days in a row"
+                    if strategy.pattern_exit_signal_kind is not None and strategy.pattern_exit_streak_length is not None
+                    else "Entry pattern breaks"
+                ),
+            ),
+        ]
+    elif strategy.strategy_type == "buy_and_hold":
+        blocks = [
+            ("Type", "Buy and hold"),
+            ("Universe" if strategy.hold_universe and len(strategy.hold_universe) > 1 else "Symbol", ", ".join(strategy.hold_universe) if strategy.hold_universe and len(strategy.hold_universe) > 1 else str(strategy.hold_symbol)),
+            ("Entry", "First bar of the dataset"),
+            ("Exit", "Final bar of the dataset"),
+        ]
+        if strategy.hold_universe and len(strategy.hold_universe) > 1:
+            blocks.append(("Allocation", "Equal split across the named symbols"))
     elif strategy.strategy_type == "dca":
         contribution_value = (
             f"${strategy.dca_amount_value:.2f}"
@@ -725,6 +766,26 @@ def _build_strategy_logic(strategy: StrategySpec) -> str:
             ("Frequency", str(strategy.dca_frequency)),
             ("Start", strategy.dca_start_date or "dataset start"),
             ("Exit", "Hold until final bar"),
+        ]
+    elif strategy.strategy_type == "politician_copy":
+        blocks = [
+            ("Type", "Politician copy trading"),
+            ("Actor", str(strategy.politician_name)),
+            ("Action", f"Follow disclosed {strategy.politician_trade_action}s"),
+            ("Delay", f"{strategy.disclosure_delay_days or 1} trading day(s) after disclosure"),
+            ("Hold", f"{strategy.max_holding_days or 30} days or until a later disclosed sell"),
+            ("Data", strategy.politician_data_path or "data/politician_trades.csv"),
+        ]
+    elif strategy.strategy_type == "news_keyword":
+        sentiment_text = "any tone" if (strategy.news_sentiment or "any") == "any" else f"{strategy.news_sentiment} tone only"
+        blocks = [
+            ("Type", "Keyword news event"),
+            ("Trade", f"Long {strategy.news_symbol}"),
+            ("Keyword", str(strategy.news_keyword)),
+            ("Signal", f"News mentions above {strategy.news_spike_threshold}x the {strategy.news_lookback_days} day average"),
+            ("Sentiment", sentiment_text),
+            ("Delay", f"{strategy.news_entry_delay_days or 1} trading day(s) after the spike"),
+            ("Hold", f"{strategy.max_holding_days or 10} trading days"),
         ]
     elif strategy.side == "both":
         blocks = [
